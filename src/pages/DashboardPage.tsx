@@ -51,6 +51,7 @@ export default function DashboardPage() {
   const [kpis, setKpis] = useState<KPIs>(EMPTY_KPIS)
   const [recentActivity, setRecentActivity] = useState<RecentActivity[]>([])
   const [loading, setLoading] = useState(true)
+  const [fetchError, setFetchError] = useState(false)
 
   const canSeeAllKpis = role === 'admin' || role === 'asset_manager'
 
@@ -60,75 +61,86 @@ export default function DashboardPage() {
 
   async function fetchDashboardData() {
     setLoading(true)
+    setFetchError(false)
     const todayStart = new Date()
     todayStart.setHours(0, 0, 0, 0)
     const todayEnd = new Date()
     todayEnd.setHours(23, 59, 59, 999)
     const now = new Date().toISOString()
 
-    const [
-      availableRes,
-      allocatedRes,
-      mxTodayRes,
-      bookingsRes,
-      pendingTransfersRes,
-      allocationsRes,
-      activityRes,
-    ] = await Promise.all([
-      supabase.from('assets').select('id', { count: 'exact', head: true }).eq('status', 'available'),
-      supabase.from('assets').select('id', { count: 'exact', head: true }).eq('status', 'allocated'),
-      supabase.from('maintenance_requests').select('id', { count: 'exact', head: true })
-        .gte('created_at', todayStart.toISOString())
-        .lte('created_at', todayEnd.toISOString()),
-      supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', 'ongoing'),
-      supabase.from('transfer_requests').select('id', { count: 'exact', head: true }).eq('status', 'requested'),
-      // All active allocations with expected return dates
-      supabase.from('allocations')
-        .select(`
-          id,
-          expected_return_date,
-          asset:assets(name, asset_tag),
-          employee:employees!employee_id(name)
-        `)
-        .eq('status', 'active')
-        .not('expected_return_date', 'is', null)
-        .order('expected_return_date', { ascending: true })
-        .limit(20),
-      supabase.from('activity_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(6),
-    ])
+    try {
+      const [
+        availableRes,
+        allocatedRes,
+        mxTodayRes,
+        bookingsRes,
+        pendingTransfersRes,
+        allocationsRes,
+        activityRes,
+      ] = await Promise.all([
+        supabase.from('assets').select('id', { count: 'exact', head: true }).eq('status', 'available'),
+        supabase.from('assets').select('id', { count: 'exact', head: true }).eq('status', 'allocated'),
+        supabase.from('maintenance_requests').select('id', { count: 'exact', head: true })
+          .gte('created_at', todayStart.toISOString())
+          .lte('created_at', todayEnd.toISOString()),
+        supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('status', 'ongoing'),
+        supabase.from('transfer_requests').select('id', { count: 'exact', head: true }).eq('status', 'requested'),
+        // All active allocations with expected return dates
+        supabase.from('allocations')
+          .select(`
+            id,
+            expected_return_date,
+            asset:assets(name, asset_tag),
+            employee:employees!employee_id(name)
+          `)
+          .eq('status', 'active')
+          .not('expected_return_date', 'is', null)
+          .order('expected_return_date', { ascending: true })
+          .limit(20),
+        supabase.from('activity_logs')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(6),
+      ])
 
-    // Categorize returns
-    const upcomingReturns: ReturnItem[] = []
-    const overdueReturns: ReturnItem[] = []
-    for (const alloc of ((allocationsRes.data ?? []) as any[])) {
-      const item: ReturnItem = {
-        id: alloc.id,
-        asset_name: (alloc.asset as any)?.name ?? '—',
-        asset_tag: (alloc.asset as any)?.asset_tag ?? '—',
-        employee_name: (alloc.employee as any)?.name ?? '—',
-        expected_return_date: alloc.expected_return_date!,
+      if (availableRes.error || allocatedRes.error || activityRes.error) {
+        throw new Error('API Error')
       }
-      if (alloc.expected_return_date! < now) {
-        overdueReturns.push(item)
-      } else {
-        upcomingReturns.push(item)
+
+      // Categorize returns
+      const upcomingReturns: ReturnItem[] = []
+      const overdueReturns: ReturnItem[] = []
+      for (const alloc of ((allocationsRes.data ?? []) as any[])) {
+        const item: ReturnItem = {
+          id: alloc.id,
+          asset_name: (alloc.asset as any)?.name ?? '—',
+          asset_tag: (alloc.asset as any)?.asset_tag ?? '—',
+          employee_name: (alloc.employee as any)?.name ?? '—',
+          expected_return_date: alloc.expected_return_date!,
+        }
+        if (alloc.expected_return_date! < now) {
+          overdueReturns.push(item)
+        } else {
+          upcomingReturns.push(item)
+        }
       }
+
+      setKpis({
+        assetsAvailable: availableRes.count ?? 0,
+        assetsAllocated: allocatedRes.count ?? 0,
+        maintenanceToday: mxTodayRes.count ?? 0,
+        activeBookings: bookingsRes.count ?? 0,
+        pendingTransfers: pendingTransfersRes.count ?? 0,
+        upcomingReturns: upcomingReturns.slice(0, 5),
+        overdueReturns: overdueReturns.slice(0, 5),
+      })
+      if (activityRes.data) setRecentActivity(activityRes.data)
+    } catch (e) {
+      console.error('Dashboard fetch failed:', e)
+      setFetchError(true)
+    } finally {
+      setLoading(false)
     }
-
-    setKpis({
-      assetsAvailable: availableRes.count ?? 0,
-      assetsAllocated: allocatedRes.count ?? 0,
-      maintenanceToday: mxTodayRes.count ?? 0,
-      activeBookings: bookingsRes.count ?? 0,
-      pendingTransfers: pendingTransfersRes.count ?? 0,
-      upcomingReturns: upcomingReturns.slice(0, 5),
-      overdueReturns: overdueReturns.slice(0, 5),
-    })
-    if (activityRes.data) setRecentActivity(activityRes.data)
-    setLoading(false)
   }
 
   const kpiCards = [
@@ -236,8 +248,19 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* KPI Cards */}
-      {loading ? (
+      {fetchError ? (
+        <div className="card flex flex-col items-center justify-center py-16 gap-4 text-center">
+          <AlertTriangle className="h-10 w-10" style={{ color: 'hsl(var(--warning))' }} />
+          <div>
+            <h2 className="font-semibold text-lg" style={{ color: 'hsl(var(--text-primary))' }}>Failed to load dashboard</h2>
+            <p className="text-sm mt-1" style={{ color: 'hsl(var(--text-muted))' }}>There was a problem connecting to the server.</p>
+          </div>
+          <button onClick={fetchDashboardData} className="btn-primary mt-2">Try Again</button>
+        </div>
+      ) : (
+        <>
+          {/* KPI Cards */}
+          {loading ? (
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="card skeleton h-28" />
@@ -395,6 +418,8 @@ export default function DashboardPage() {
             Use the quick actions above to book a resource or raise a maintenance request.
           </p>
         </div>
+      )}
+        </>
       )}
     </div>
   )

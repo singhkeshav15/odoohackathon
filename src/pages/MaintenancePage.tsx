@@ -112,17 +112,16 @@ export default function MaintenancePage() {
   async function handleApprove(req: MaintenanceRequest) {
     setActionError(null)
     if (!employee) return
-    // Set asset to under_maintenance, set request to approved
-    const [mxRes] = await Promise.all([
-      (supabase.from('maintenance_requests') as any)
-        .update({ status: 'approved', approved_by: employee.id })
-        .eq('id', req.id),
-      (supabase.from('assets') as any)
-        .update({ status: 'under_maintenance' })
-        .eq('id', req.asset_id),
-    ])
-    if (mxRes.error) setActionError(mxRes.error.message)
-    else await logActivity({ actorEmployeeId: employee.id, action: 'maintenance_approved', entityType: 'maintenance_requests', entityId: req.id, details: { asset_id: req.asset_id } })
+    const { error } = await (supabase.rpc as any)('approve_maintenance', {
+      p_request_id: req.id,
+      p_approver_id: employee.id
+    })
+    
+    if (error) {
+      setActionError(error.message)
+    } else {
+      await logActivity({ actorEmployeeId: employee.id, action: 'maintenance_approved', entityType: 'maintenance_requests', entityId: req.id, details: { asset_id: req.asset_id } })
+    }
     fetchData()
   }
 
@@ -140,16 +139,15 @@ export default function MaintenancePage() {
   async function handleResolve(req: MaintenanceRequest) {
     setActionError(null)
     if (!employee) return
-    const [mxRes] = await Promise.all([
-      (supabase.from('maintenance_requests') as any)
-        .update({ status: 'resolved', resolved_at: new Date().toISOString() })
-        .eq('id', req.id),
-      (supabase.from('assets') as any)
-        .update({ status: 'available' })
-        .eq('id', req.asset_id),
-    ])
-    if (mxRes.error) setActionError(mxRes.error.message)
-    else await logActivity({ actorEmployeeId: employee.id, action: 'maintenance_resolved', entityType: 'maintenance_requests', entityId: req.id, details: { asset_id: req.asset_id } })
+    const { error } = await (supabase.rpc as any)('resolve_maintenance', {
+      p_request_id: req.id
+    })
+
+    if (error) {
+      setActionError(error.message)
+    } else {
+      await logActivity({ actorEmployeeId: employee.id, action: 'maintenance_resolved', entityType: 'maintenance_requests', entityId: req.id, details: { asset_id: req.asset_id } })
+    }
     fetchData()
   }
 
